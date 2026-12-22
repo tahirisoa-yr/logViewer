@@ -462,9 +462,7 @@ Tester également avec :
 - [ ] Statistiques des erreurs.
 - [ ] Notifications.
 
-## 13. Instructions pour Codex
-
-Codex doit respecter les règles suivantes :
+## 13. Instructions
 
 1. Développer une application desktop Python avec Tkinter.
 2. Respecter strictement l'architecture modulaire définie.
