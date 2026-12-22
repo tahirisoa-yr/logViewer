@@ -235,6 +235,7 @@ logviewer/
 │   │   ├── toolbar.py
 │   │   ├── log_tab.py
 │   │   ├── search_bar.py
+│   │   ├── patterns_dialog.py
 │   │   └── status_bar.py
 │   │
 │   ├── core/
@@ -243,17 +244,21 @@ logviewer/
 │   │   ├── log_monitor.py
 │   │   ├── log_filter.py
 │   │   ├── log_parser.py
+│   │   ├── log_exporter.py
 │   │   └── file_handler.py
 │   │
 │   ├── utils/
 │   │   ├── __init__.py
 │   │   ├── logger.py
+│   │   ├── notifications.py
 │   │   └── helpers.py
 │   │
 │   └── resources/
 │       └── icons/
 │
 └── tests/
+    ├── test_config.py
+    ├── test_log_exporter.py
     ├── test_log_reader.py
     ├── test_log_monitor.py
     └── test_log_filter.py
@@ -452,15 +457,15 @@ Tester également avec :
 - [x] Thème sombre et clair.
 - [x] Configuration personnalisable.
 - [x] Limitation des lignes affichées.
-- [ ] Historique des fichiers récents.
+- [x] Historique des fichiers récents.
 
 ### Version 1.2 — Fonctionnalités avancées
 
 - [x] Gestion de la rotation des fichiers.
-- [ ] Export des logs.
-- [ ] Détection des motifs Regex.
-- [ ] Statistiques des erreurs.
-- [ ] Notifications.
+- [x] Export des logs.
+- [x] Détection des motifs Regex.
+- [x] Statistiques des erreurs.
+- [x] Notifications.
 
 ## 13. Instructions pour Codex
 
