@@ -1,0 +1,2 @@
+# LogViewer n'a aucune dépendance externe obligatoire.
+# Python 3.12+ et Tkinter (stdlib) suffisent.

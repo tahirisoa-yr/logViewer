@@ -435,28 +435,28 @@ Tester également avec :
 
 ### Version 1.0 — MVP
 
-- [ ] Interface graphique Tkinter.
-- [ ] Ouverture des fichiers.
-- [ ] Gestion des onglets.
-- [ ] Lecture en temps réel.
-- [ ] Pause et reprise.
-- [ ] Auto-scroll.
-- [ ] Coloration ERROR / WARNING / INFO.
-- [ ] Gestion des threads.
-- [ ] Gestion des erreurs d'accès.
+- [x] Interface graphique Tkinter.
+- [x] Ouverture des fichiers.
+- [x] Gestion des onglets.
+- [x] Lecture en temps réel.
+- [x] Pause et reprise.
+- [x] Auto-scroll.
+- [x] Coloration ERROR / WARNING / INFO.
+- [x] Gestion des threads.
+- [x] Gestion des erreurs d'accès.
 
 ### Version 1.1 — Améliorations
 
-- [ ] Recherche dans les logs.
-- [ ] Filtrage par niveau.
-- [ ] Thème sombre et clair.
-- [ ] Configuration personnalisable.
-- [ ] Limitation des lignes affichées.
+- [x] Recherche dans les logs.
+- [x] Filtrage par niveau.
+- [x] Thème sombre et clair.
+- [x] Configuration personnalisable.
+- [x] Limitation des lignes affichées.
 - [ ] Historique des fichiers récents.
 
 ### Version 1.2 — Fonctionnalités avancées
 
-- [ ] Gestion de la rotation des fichiers.
+- [x] Gestion de la rotation des fichiers.
 - [ ] Export des logs.
 - [ ] Détection des motifs Regex.
 - [ ] Statistiques des erreurs.
