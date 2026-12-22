@@ -6,7 +6,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from app.config import AppConfig, get_theme, load_config, save_config
+from app.config import (
+    MAX_RECENT_FILES,
+    AppConfig,
+    add_recent_file,
+    get_theme,
+    load_config,
+    save_config,
+)
 
 
 class TestConfig(unittest.TestCase):
@@ -75,6 +82,45 @@ class TestConfig(unittest.TestCase):
 
     def test_get_theme_fallback(self) -> None:
         self.assertEqual(get_theme("inconnu")["bg"], get_theme("dark")["bg"])
+
+    def test_add_recent_file_deduplicates_and_limits(self) -> None:
+        config = AppConfig()
+        add_recent_file(config, "/tmp/a.log")
+        add_recent_file(config, "/tmp/b.log")
+        add_recent_file(config, "/tmp/a.log")
+        self.assertEqual(config.recent_files, ["/tmp/a.log", "/tmp/b.log"])
+        for index in range(MAX_RECENT_FILES + 5):
+            add_recent_file(config, f"/tmp/file{index}.log")
+        self.assertEqual(len(config.recent_files), MAX_RECENT_FILES)
+        self.assertEqual(config.recent_files[0], f"/tmp/file{MAX_RECENT_FILES + 4}.log")
+
+    def test_custom_patterns_validation_drops_invalid(self) -> None:
+        config = AppConfig.from_dict(
+            {
+                "custom_patterns": [
+                    {"pattern": "HTTP 500", "color": "#ff0000"},
+                    {"pattern": "[invalide", "color": "#00ff00"},
+                    {"pattern": "", "color": "#0000ff"},
+                    "pas un dict",
+                    {"pattern": "ok", "color": "", "case_sensitive": 1},
+                ]
+            }
+        )
+        self.assertEqual(len(config.custom_patterns), 2)
+        self.assertEqual(config.custom_patterns[0]["pattern"], "HTTP 500")
+        self.assertFalse(config.custom_patterns[0]["case_sensitive"])
+        self.assertTrue(config.custom_patterns[1]["case_sensitive"])
+        self.assertEqual(config.custom_patterns[1]["color"], "#ff00ff")
+
+    def test_notifications_defaults_and_clamping(self) -> None:
+        config = AppConfig()
+        self.assertTrue(config.notifications_enabled)
+        self.assertEqual(config.notification_cooldown, 5.0)
+        config = AppConfig.from_dict(
+            {"notifications_enabled": False, "notification_cooldown": -10}
+        )
+        self.assertFalse(config.notifications_enabled)
+        self.assertEqual(config.notification_cooldown, 0.0)
 
 
 if __name__ == "__main__":

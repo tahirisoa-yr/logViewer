@@ -7,10 +7,13 @@ from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, simpledialog, ttk
 from typing import Callable
 
-from app.config import AppConfig, get_theme
+from app.config import AppConfig, add_recent_file, get_theme
 from app.core.file_handler import FileAccessError, validate_file
+from app.core.log_exporter import export_lines
 from app.core.log_filter import LogFilter
+from app.core.log_parser import LEVEL_PRIORITY
 from app.ui.log_tab import LogTab
+from app.ui.patterns_dialog import PatternsDialog
 from app.ui.search_bar import SearchBar
 from app.ui.status_bar import StatusBar
 from app.ui.toolbar import Toolbar
@@ -71,6 +74,9 @@ class MainWindow(ttk.Frame):
         self.line_numbers_var = tk.BooleanVar(value=bool(config.show_line_numbers))
         self.search_visible_var = tk.BooleanVar(value=False)
         self.theme_var = tk.StringVar(value=config.theme)
+        self.notifications_var = tk.BooleanVar(
+            value=bool(config.notifications_enabled)
+        )
 
         self.root.title("LogViewer")
         self.root.geometry("1100x700")
@@ -106,6 +112,11 @@ class MainWindow(ttk.Frame):
             label="Ouvrir un chemin…",
             command=self.open_path_dialog,
         )
+        self.file_menu.add_command(
+            label="Exporter les lignes filtrées…",
+            accelerator="Ctrl+E",
+            command=self.export_current_tab,
+        )
         self.file_menu.add_separator()
         self.file_menu.add_command(
             label="Fermer l'onglet",
@@ -113,11 +124,16 @@ class MainWindow(ttk.Frame):
             command=self.close_current_tab,
         )
         self.file_menu.add_separator()
+        self.recent_menu = tk.Menu(self.file_menu, tearoff=0)
+        self._menus.append(self.recent_menu)
+        self.file_menu.add_cascade(label="Fichiers récents", menu=self.recent_menu)
+        self.file_menu.add_separator()
         self.file_menu.add_command(
             label="Quitter",
             accelerator="Ctrl+Q",
             command=self._on_close_request,
         )
+        self._rebuild_recent_menu()
 
         # Affichage
         self.view_menu = self._add_menu("Affichage")
@@ -147,6 +163,11 @@ class MainWindow(ttk.Frame):
             label="Numérotation des lignes",
             variable=self.line_numbers_var,
             command=self._on_line_numbers_changed,
+        )
+        self.view_menu.add_separator()
+        self.view_menu.add_command(
+            label="Statistiques des erreurs…",
+            command=self.show_statistics_dialog,
         )
         self.theme_menu = tk.Menu(self.menubar, tearoff=0)
         self._menus.append(self.theme_menu)
@@ -182,6 +203,15 @@ class MainWindow(ttk.Frame):
         self.settings_menu.add_command(
             label="Configuration…",
             command=self.open_settings_dialog,
+        )
+        self.settings_menu.add_command(
+            label="Motifs Regex…",
+            command=self.open_patterns_dialog,
+        )
+        self.settings_menu.add_checkbutton(
+            label="Notifications d'erreurs",
+            variable=self.notifications_var,
+            command=self._on_notifications_toggled,
         )
 
         # Aide
@@ -228,6 +258,7 @@ class MainWindow(ttk.Frame):
             "<Control-f>": self._shortcut_search,
             "<Control-p>": self._shortcut_pause,
             "<Control-q>": self._shortcut_quit,
+            "<Control-e>": self._shortcut_export,
             "<F5>": self._shortcut_reload,
         }
         for sequence, handler in bindings.items():
@@ -338,6 +369,25 @@ class MainWindow(ttk.Frame):
             bordercolor=bg,
         )
         style.map("TScrollbar", background=[("active", theme["button_active_bg"])])
+        style.configure(
+            "Treeview",
+            background=theme["input_bg"],
+            fieldbackground=theme["input_bg"],
+            foreground=theme["input_fg"],
+            bordercolor=theme["button_bg"],
+            rowheight=24,
+        )
+        style.map(
+            "Treeview",
+            background=[("selected", theme["select_bg"])],
+            foreground=[("selected", theme["select_fg"])],
+        )
+        style.configure(
+            "Treeview.Heading",
+            background=theme["button_bg"],
+            foreground=fg,
+            relief="flat",
+        )
         style.configure("TLabelframe", background=bg, foreground=fg)
         style.configure("TLabelframe.Label", background=bg, foreground=fg)
         style.configure("TSeparator", background=theme["button_bg"])
@@ -453,6 +503,9 @@ class MainWindow(ttk.Frame):
             )
             return None
 
+        add_recent_file(self.config, path)
+        self._rebuild_recent_menu()
+
         existing = self._find_tab(path)
         if existing is not None and self.config.prevent_duplicate_tabs:
             try:
@@ -495,6 +548,30 @@ class MainWindow(ttk.Frame):
         """Arrête et ferme tous les onglets ouverts."""
         for tab in list(self.tabs):
             tab.close()
+
+    def _rebuild_recent_menu(self) -> None:
+        self.recent_menu.delete(0, "end")
+        if not self.config.recent_files:
+            self.recent_menu.add_command(
+                label="Aucun fichier récent", state="disabled"
+            )
+            return
+        for path in self.config.recent_files:
+            label = path if len(path) <= 60 else "…" + path[-59:]
+            self.recent_menu.add_command(
+                label=label,
+                command=lambda value=path: self.open_file(value),
+            )
+        self.recent_menu.add_separator()
+        self.recent_menu.add_command(
+            label="Effacer l'historique",
+            command=self.clear_recent_files,
+        )
+
+    def clear_recent_files(self) -> None:
+        """Vide l'historique des fichiers récents."""
+        self.config.recent_files = []
+        self._rebuild_recent_menu()
 
     def _on_tab_changed(self, _event: tk.Event | None = None) -> None:
         tab = self._active_tab()
@@ -552,6 +629,93 @@ class MainWindow(ttk.Frame):
         tab = self._active_tab()
         if tab is not None:
             tab.reload()
+
+    def export_current_tab(self) -> None:
+        """Exporte les lignes filtrées de l'onglet actif en TXT ou CSV."""
+        tab = self._active_tab()
+        if tab is None:
+            return
+        default_name = f"{tab.path.stem}_export.txt"
+        filename = filedialog.asksaveasfilename(
+            parent=self.root,
+            title="Exporter les lignes filtrées",
+            defaultextension=".txt",
+            initialfile=default_name,
+            filetypes=(
+                ("Fichier texte", "*.txt"),
+                ("Fichier CSV", "*.csv"),
+            ),
+        )
+        if not filename:
+            return
+        lines = tab.export_lines()
+        try:
+            count = export_lines(lines, filename)
+        except OSError as exc:
+            messagebox.showerror(
+                "Erreur d'export",
+                f"Impossible d'exporter les lignes :\n{exc}",
+                parent=self.root,
+            )
+            return
+        messagebox.showinfo(
+            "Export terminé",
+            f"{count} ligne(s) exportée(s) vers :\n{filename}",
+            parent=self.root,
+        )
+
+    # ------------------------------------------------------------------ #
+    # Statistiques, motifs personnalisés et notifications
+    # ------------------------------------------------------------------ #
+    def show_statistics_dialog(self) -> None:
+        """Affiche les statistiques des niveaux de log de l'onglet actif."""
+        tab = self._active_tab()
+        if tab is None:
+            messagebox.showinfo(
+                "Statistiques des erreurs",
+                "Aucun fichier ouvert.",
+                parent=self.root,
+            )
+            return
+        stats = tab.get_statistics()
+        counts = stats["level_counts"]
+        errors = counts.get("ERROR", 0) + counts.get("CRITICAL", 0)
+        warnings = counts.get("WARNING", 0)
+        lines = [
+            f"Fichier : {stats['path']}",
+            f"Statut : {stats['status_label']}",
+            f"Encodage : {stats['encoding']}",
+            f"Lignes en mémoire : {stats['total']}",
+            f"Lignes affichées : {stats['displayed']}",
+            "",
+            f"Erreurs (ERROR + CRITICAL) : {errors}",
+            f"Avertissements (WARNING) : {warnings}",
+            "",
+            "Répartition par niveau :",
+        ]
+        for level in LEVEL_PRIORITY:
+            lines.append(f"  {level} : {counts.get(level, 0)}")
+        messagebox.showinfo(
+            "Statistiques des erreurs", "\n".join(lines), parent=self.root
+        )
+
+    def open_patterns_dialog(self) -> None:
+        """Ouvre la gestion des motifs Regex personnalisés."""
+        PatternsDialog(
+            self.root,
+            self.config.custom_patterns,
+            on_change=self._on_patterns_changed,
+            bg=self._theme["bg"],
+        )
+
+    def _on_patterns_changed(self, patterns: list[dict]) -> None:
+        self.config.custom_patterns = patterns
+        self.config.validate()
+        for tab in self.tabs:
+            tab.apply_config_changes()
+
+    def _on_notifications_toggled(self) -> None:
+        self.config.notifications_enabled = bool(self.notifications_var.get())
 
     # ------------------------------------------------------------------ #
     # Recherche et filtrage
@@ -612,6 +776,8 @@ class MainWindow(ttk.Frame):
         warnings_var = tk.BooleanVar(value=self.config.highlight_warnings)
         numbers_var = tk.BooleanVar(value=self.config.show_line_numbers)
         duplicates_var = tk.BooleanVar(value=self.config.prevent_duplicate_tabs)
+        notifications_var = tk.BooleanVar(value=self.config.notifications_enabled)
+        cooldown_var = tk.StringVar(value=str(self.config.notification_cooldown))
 
         form = ttk.Frame(dialog, padding=16)
         form.pack(fill="both", expand=True)
@@ -657,6 +823,10 @@ class MainWindow(ttk.Frame):
             width=28,
         )
         add_row("Encodage par défaut :", encoding_combo)
+        add_row(
+            "Délai entre notifications (s) :",
+            ttk.Entry(form, textvariable=cooldown_var, width=30),
+        )
 
         checks = ttk.Frame(form)
         checks.grid(row=row, column=0, columnspan=2, sticky="w", pady=(10, 4))
@@ -667,6 +837,7 @@ class MainWindow(ttk.Frame):
             ("Coloration des avertissements", warnings_var),
             ("Numérotation des lignes", numbers_var),
             ("Empêcher les onglets en double", duplicates_var),
+            ("Notifications d'erreurs", notifications_var),
         ):
             ttk.Checkbutton(checks, text=text, variable=variable).pack(
                 anchor="w", pady=2
@@ -685,6 +856,7 @@ class MainWindow(ttk.Frame):
                 poll_interval = float(poll_var.get().strip().replace(",", "."))
                 max_lines = int(max_lines_var.get().strip())
                 tail_lines = int(tail_var.get().strip())
+                cooldown = float(cooldown_var.get().strip().replace(",", "."))
             except ValueError:
                 messagebox.showerror(
                     "Paramètres invalides",
@@ -721,6 +893,13 @@ class MainWindow(ttk.Frame):
                     parent=dialog,
                 )
                 return
+            if not 0 <= cooldown <= 300:
+                messagebox.showerror(
+                    "Paramètres invalides",
+                    "Le délai entre notifications doit être compris entre 0 et 300 secondes.",
+                    parent=dialog,
+                )
+                return
 
             self.config.theme = THEME_KEYS.get(theme_var.get(), "dark")
             self.config.font_family = font_var.get().strip() or "Consolas"
@@ -734,11 +913,14 @@ class MainWindow(ttk.Frame):
             self.config.highlight_warnings = bool(warnings_var.get())
             self.config.show_line_numbers = bool(numbers_var.get())
             self.config.prevent_duplicate_tabs = bool(duplicates_var.get())
+            self.config.notifications_enabled = bool(notifications_var.get())
+            self.config.notification_cooldown = cooldown
             self.config.validate()
 
             self.theme_var.set(self.config.theme)
             self.line_numbers_var.set(self.config.show_line_numbers)
             self.auto_scroll_var.set(self.config.auto_scroll)
+            self.notifications_var.set(self.config.notifications_enabled)
             self._apply_configuration()
             dialog.grab_release()
             dialog.destroy()
@@ -785,6 +967,10 @@ class MainWindow(ttk.Frame):
 
     def _shortcut_reload(self, _event: tk.Event | None = None) -> str:
         self.reload_current_tab()
+        return "break"
+
+    def _shortcut_export(self, _event: tk.Event | None = None) -> str:
+        self.export_current_tab()
         return "break"
 
     def _shortcut_quit(self, _event: tk.Event | None = None) -> str:

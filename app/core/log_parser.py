@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Iterable
+from typing import Any, Iterable
 
 #: Motifs reconnus, insensibles à la casse.
 LEVEL_REGEX = re.compile(
@@ -76,3 +76,40 @@ def is_warning_line(line: str) -> bool:
 def count_errors(lines: Iterable[str]) -> int:
     """Compte le nombre de lignes d'erreur dans un ensemble de lignes."""
     return sum(1 for line in lines if is_error_line(line))
+
+
+def count_levels(lines: Iterable[str]) -> dict[str, int]:
+    """Compte les lignes par niveau canonique (les lignes sans niveau sont ignorées)."""
+    counts = {level: 0 for level in LEVEL_PRIORITY}
+    for line in lines:
+        level = detect_level(line)
+        if level is not None:
+            counts[level] += 1
+    return counts
+
+
+def compile_custom_patterns(
+    patterns: Iterable[dict[str, Any]],
+) -> list[tuple[re.Pattern[str], str]]:
+    """Compile les motifs Regex personnalisés de la configuration.
+
+    Retourne une liste de couples ``(regex compilée, couleur)``. Les motifs
+    vides ou invalides sont ignorés silencieusement.
+    """
+    compiled: list[tuple[re.Pattern[str], str]] = []
+    for item in patterns or ():
+        if not isinstance(item, dict):
+            continue
+        pattern = item.get("pattern")
+        if not isinstance(pattern, str) or not pattern:
+            continue
+        flags = 0 if item.get("case_sensitive") else re.IGNORECASE
+        try:
+            regex = re.compile(pattern, flags)
+        except re.error:
+            continue
+        color = item.get("color")
+        if not isinstance(color, str) or not color.strip():
+            color = "#ff00ff"
+        compiled.append((regex, color.strip()))
+    return compiled

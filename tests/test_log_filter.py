@@ -6,7 +6,9 @@ import unittest
 
 from app.core.log_filter import LogFilter
 from app.core.log_parser import (
+    compile_custom_patterns,
     count_errors,
+    count_levels,
     detect_level,
     is_error_line,
     is_warning_line,
@@ -51,6 +53,40 @@ class TestLogParser(unittest.TestCase):
         self.assertEqual(level_tag("FATAL"), "critical")
         self.assertEqual(level_tag("WARN"), "warning")
         self.assertIsNone(level_tag(None))
+
+    def test_count_levels(self) -> None:
+        lines = [
+            "INFO a",
+            "ERROR b",
+            "warning c",
+            "CRITICAL d",
+            "no level",
+            "TRACE e",
+        ]
+        counts = count_levels(lines)
+        self.assertEqual(counts["INFO"], 1)
+        self.assertEqual(counts["ERROR"], 1)
+        self.assertEqual(counts["WARNING"], 1)
+        self.assertEqual(counts["CRITICAL"], 1)
+        self.assertEqual(counts["TRACE"], 1)
+        self.assertEqual(counts["DEBUG"], 0)
+
+    def test_compile_custom_patterns(self) -> None:
+        compiled = compile_custom_patterns(
+            [
+                {"pattern": "HTTP 500", "color": "#ff0000"},
+                {"pattern": "CaseSensitive", "color": "#00ff00", "case_sensitive": True},
+                {"pattern": "[invalide", "color": "#0000ff"},
+                "pas un dict",
+                {"pattern": "sans-couleur"},
+            ]
+        )
+        self.assertEqual(len(compiled), 3)
+        self.assertEqual(compiled[0][1], "#ff0000")
+        self.assertTrue(compiled[0][0].search("http 500 error"))
+        self.assertIsNone(compiled[1][0].search("casesensitive"))
+        self.assertIsNotNone(compiled[1][0].search("CaseSensitive"))
+        self.assertEqual(compiled[2][1], "#ff00ff")
 
 
 class TestLogFilter(unittest.TestCase):

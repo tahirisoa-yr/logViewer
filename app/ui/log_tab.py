@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import queue
+import time
 import tkinter as tk
 from collections import deque
 from pathlib import Path
@@ -28,8 +29,18 @@ from app.core.log_monitor import (
     LogEvent,
     LogMonitor,
 )
-from app.core.log_parser import count_errors, detect_level, level_tag
+from app.core.log_parser import (
+    ERROR_LEVELS,
+    LEVEL_PRIORITY,
+    compile_custom_patterns,
+    detect_level,
+    level_tag,
+)
 from app.utils.helpers import format_mtime, human_readable_size
+from app.utils.notifications import (
+    format_error_notification,
+    send_desktop_notification,
+)
 
 STATUS_LABELS: dict[str, str] = {
     STATUS_STARTING: "Démarrage…",
@@ -69,11 +80,19 @@ class LogTab(ttk.Frame):
         self._line_counter = 0
         self._displayed_count = 0
         self._error_count = 0
+        self._level_counts: dict[str, int] = {level: 0 for level in LEVEL_PRIORITY}
         self._filter = LogFilter()
         self._status = STATUS_STARTING
         self._last_error: str | None = None
         self._paused = False
+        self._monitor_ready = False
         self.auto_scroll = bool(config.auto_scroll)
+
+        # Motifs Regex personnalisés et notifications
+        self._custom_patterns: list[tuple[Any, str]] = []
+        self._custom_tags: list[str] = []
+        self._patterns_snapshot = [dict(item) for item in config.custom_patterns]
+        self._last_notification_time: float | None = None
 
         # Réglages de rendu mémorisés pour détecter les changements
         self._show_numbers = bool(config.show_line_numbers)
@@ -151,6 +170,29 @@ class LogTab(ttk.Frame):
         self.text.tag_configure("info", foreground=colors["info"])
         self.text.tag_configure("debug", foreground=colors["debug"])
         self.text.tag_configure("trace", foreground=colors["trace"])
+        self._configure_custom_tags()
+
+    def _configure_custom_tags(self) -> None:
+        """Compile et configure les tags des motifs Regex personnalisés."""
+        compiled = compile_custom_patterns(self.config.custom_patterns)
+        new_tags: list[str] = []
+        new_patterns: list[tuple[Any, str]] = []
+        for index, (regex, color) in enumerate(compiled):
+            tag = f"custom_pattern_{index}"
+            try:
+                self.text.tag_configure(tag, foreground=color)
+            except tk.TclError:
+                continue
+            new_tags.append(tag)
+            new_patterns.append((regex, tag))
+        for old_tag in self._custom_tags:
+            if old_tag not in new_tags:
+                try:
+                    self.text.tag_delete(old_tag)
+                except tk.TclError:
+                    pass
+        self._custom_tags = new_tags
+        self._custom_patterns = new_patterns
 
     # ------------------------------------------------------------------ #
     # Application dynamique de la configuration et du thème
@@ -166,12 +208,17 @@ class LogTab(ttk.Frame):
         self._monitor.poll_interval = max(0.05, float(self.config.poll_interval))
         self._monitor.tail_lines = max(1, int(self.config.tail_lines))
         self.auto_scroll = bool(self.config.auto_scroll)
+
+        patterns_snapshot = [dict(item) for item in self.config.custom_patterns]
+        patterns_changed = patterns_snapshot != self._patterns_snapshot
+        self._patterns_snapshot = patterns_snapshot
         self._apply_theme_to_widgets()
 
         needs_rerender = (
             self._show_numbers != self.config.show_line_numbers
             or self._highlight_errors != self.config.highlight_errors
             or self._highlight_warnings != self.config.highlight_warnings
+            or patterns_changed
         )
         self._show_numbers = bool(self.config.show_line_numbers)
         self._highlight_errors = bool(self.config.highlight_errors)
@@ -217,11 +264,15 @@ class LogTab(ttk.Frame):
 
     def _handle_event(self, event: LogEvent) -> None:
         if event.kind == EVENT_LINES:
-            self._append_lines(event.data or [])
+            self._append_lines(
+                event.data or [], notify_live=self._monitor_ready
+            )
         elif event.kind == EVENT_RELOAD:
             self._reset_content()
+            self._monitor_ready = False
         elif event.kind == EVENT_STATUS:
             self._status = event.data
+            self._monitor_ready = True
         elif event.kind == EVENT_ERROR:
             self._last_error = event.message
         elif event.kind == EVENT_TRUNCATION:
@@ -238,6 +289,9 @@ class LogTab(ttk.Frame):
         return line
 
     def _tag_for_line(self, line: str) -> tuple[str, ...]:
+        for regex, tag in self._custom_patterns:
+            if regex.search(line):
+                return (tag,)
         level = detect_level(line)
         if level is None:
             return ()
@@ -261,10 +315,17 @@ class LogTab(ttk.Frame):
         else:
             self.text.insert("end", content)
 
-    def _append_lines(self, lines: list[str]) -> None:
+    def _append_lines(self, lines: list[str], notify_live: bool = False) -> None:
         if not lines:
             return
-        self._error_count += count_errors(lines)
+        error_lines: list[str] = []
+        for line in lines:
+            level = detect_level(line)
+            if level is not None:
+                self._level_counts[level] = self._level_counts.get(level, 0) + 1
+                if level in ERROR_LEVELS:
+                    self._error_count += 1
+                    error_lines.append(line)
         self.text.configure(state="normal")
         for line in lines:
             self._line_counter += 1
@@ -285,6 +346,27 @@ class LogTab(ttk.Frame):
             self._remove_displayed_prefix(removed_displayed)
         if self.auto_scroll:
             self.text.see("end")
+        if notify_live and error_lines:
+            self._maybe_notify_errors(error_lines)
+
+    def _maybe_notify_errors(self, error_lines: list[str]) -> None:
+        """Avertit l'utilisateur qu'une nouvelle erreur vient d'apparaître."""
+        if not self.config.notifications_enabled:
+            return
+        now = time.monotonic()
+        cooldown = float(self.config.notification_cooldown)
+        if (
+            self._last_notification_time is not None
+            and now - self._last_notification_time < cooldown
+        ):
+            return
+        self._last_notification_time = now
+        title, body = format_error_notification(self.path.name, error_lines)
+        if not send_desktop_notification(title, body):
+            try:
+                self.bell()
+            except tk.TclError:
+                pass
 
     def _remove_displayed_prefix(self, count: int) -> None:
         count = min(count, self._displayed_count)
@@ -305,6 +387,7 @@ class LogTab(ttk.Frame):
         self._lines.clear()
         self._line_counter = 0
         self._error_count = 0
+        self._level_counts = {level: 0 for level in LEVEL_PRIORITY}
         self._clear_text_widget()
 
     def _rerender(self) -> None:
@@ -363,6 +446,10 @@ class LogTab(ttk.Frame):
         self._rerender()
         self._notify_state()
 
+    def export_lines(self) -> list[str]:
+        """Retourne les lignes correspondant au filtre actif (pour export)."""
+        return [record[1] for record in self._lines if self._filter.matches(record[1])]
+
     def close(self) -> None:
         """Arrête la surveillance et annule les callbacks planifiés."""
         if self._closed:
@@ -413,6 +500,12 @@ class LogTab(ttk.Frame):
             "mtime": mtime,
             "encoding": self._monitor.resolved_encoding,
         }
+
+    def get_statistics(self) -> dict[str, Any]:
+        """Retourne les statistiques complètes de l'onglet."""
+        info = self.get_info()
+        info["level_counts"] = dict(self._level_counts)
+        return info
 
     @property
     def paused(self) -> bool:

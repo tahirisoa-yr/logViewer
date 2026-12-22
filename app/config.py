@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,9 @@ DEFAULT_CONFIG_DIR = Path.home() / ".config" / "logviewer"
 DEFAULT_CONFIG_FILE = DEFAULT_CONFIG_DIR / "config.json"
 
 VALID_THEMES = ("dark", "light")
+MAX_RECENT_FILES = 10
+MAX_CUSTOM_PATTERNS = 50
+DEFAULT_PATTERN_COLOR = "#ff00ff"
 
 
 @dataclass
@@ -34,6 +38,10 @@ class AppConfig:
     default_encoding: str = "utf-8"
     show_line_numbers: bool = False
     prevent_duplicate_tabs: bool = True
+    recent_files: list[str] = field(default_factory=list)
+    custom_patterns: list[dict[str, Any]] = field(default_factory=list)
+    notifications_enabled: bool = True
+    notification_cooldown: float = 5.0
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "AppConfig":
@@ -74,17 +82,68 @@ class AppConfig:
             "highlight_warnings",
             "show_line_numbers",
             "prevent_duplicate_tabs",
+            "notifications_enabled",
         ):
             setattr(self, attr, bool(getattr(self, attr)))
+        try:
+            self.notification_cooldown = min(
+                300.0, max(0.0, float(self.notification_cooldown))
+            )
+        except (TypeError, ValueError):
+            self.notification_cooldown = 5.0
         if not isinstance(self.default_encoding, str) or not (
             self.default_encoding.strip().lower() == "auto"
             or is_valid_encoding(self.default_encoding)
         ):
             self.default_encoding = "utf-8"
 
+        if not isinstance(self.recent_files, list):
+            self.recent_files = []
+        else:
+            cleaned: list[str] = []
+            for item in self.recent_files:
+                if isinstance(item, str) and item.strip() and item not in cleaned:
+                    cleaned.append(item)
+            self.recent_files = cleaned[:MAX_RECENT_FILES]
+
+        validated_patterns: list[dict[str, Any]] = []
+        if isinstance(self.custom_patterns, list):
+            for item in self.custom_patterns[:MAX_CUSTOM_PATTERNS]:
+                if not isinstance(item, dict):
+                    continue
+                pattern = item.get("pattern")
+                if not isinstance(pattern, str) or not pattern.strip():
+                    continue
+                try:
+                    re.compile(pattern)
+                except re.error:
+                    continue
+                color = item.get("color")
+                if not isinstance(color, str) or not color.strip():
+                    color = DEFAULT_PATTERN_COLOR
+                validated_patterns.append(
+                    {
+                        "pattern": pattern,
+                        "color": color.strip(),
+                        "case_sensitive": bool(item.get("case_sensitive", False)),
+                    }
+                )
+        self.custom_patterns = validated_patterns
+
     def to_dict(self) -> dict[str, Any]:
         """Retourne la configuration sous forme de dictionnaire sérialisable."""
         return asdict(self)
+
+
+def add_recent_file(config: AppConfig, path: str | Path) -> None:
+    """Ajoute un fichier en tête de l'historique des fichiers récents."""
+    value = str(path)
+    if not value:
+        return
+    if value in config.recent_files:
+        config.recent_files.remove(value)
+    config.recent_files.insert(0, value)
+    del config.recent_files[MAX_RECENT_FILES:]
 
 
 def load_config(path: str | Path | None = None) -> AppConfig:
